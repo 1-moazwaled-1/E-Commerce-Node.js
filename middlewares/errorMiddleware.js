@@ -1,3 +1,5 @@
+const ApiError = require("../utils/apiError");
+
 const sendErrorForDev = (err, res) => {
   return res.status(err.statusCode).json({
     status: err.status,
