@@ -43,6 +43,11 @@ const orderSchema = new mongoose.Schema(
       enum: ["card", "cash"],
       default: "cash",
     },
+    stripeSessionId: {
+      type: String,
+      index: true,
+      sparse: true,
+    },
     isPaid: {
       type: Boolean,
       default: false,

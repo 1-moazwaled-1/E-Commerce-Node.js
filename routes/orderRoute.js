@@ -16,6 +16,12 @@ const router = express.Router();
 
 router.use(authService.protect);
 
+router.post(
+  "/checkout-session/:cartId",
+  authService.allowedTo("user"),
+  checkoutSession,
+);
+
 router.route("/:cartId").post(authService.allowedTo("user"), createOrder);
 
 router
@@ -26,21 +32,22 @@ router
     findAllOrders,
   );
 
-router.get("/:id", findSpecificOrder);
+router.get(
+  "/:id",
+  authService.allowedTo("user", "admin", "manager"),
+  findSpecificOrder,
+);
 
 router.put(
   "/:id/pay",
   authService.allowedTo("admin", "manager"),
   updateOrderToPaid,
 );
+
 router.put(
   "/:id/deliver",
   authService.allowedTo("admin", "manager"),
   updateOrderToDelivered,
 );
-router.get(
-  "/checkout-session/:cartId",
-  authService.allowedTo("user"),
-  checkoutSession,
-);
+
 module.exports = router;

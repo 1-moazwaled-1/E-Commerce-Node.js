@@ -2,38 +2,62 @@ const stripe = require("stripe")(process.env.SECRET_KEY_STRIPE);
 const asyncHandler = require("express-async-handler");
 const ApiError = require("../utils/apiError");
 const factory = require("./handlerFactors");
+const calcOrderPrices = require("../utils/calcOrderPrices");
 
 const productModel = require("../models/prodectModel");
 const cartModel = require("../models/cartModel");
+const userModel = require("../models/userModel");
 const orderModel = require("../models/orderModel");
 
-exports.createOrder = asyncHandler(async (req, res, next) => {
-  // App settings
-  const taxPrice = 0;
-  const shippingPrice = 0;
-
-  // 1) Get Cart depend on cartId
-  const cart = await cartModel.findById(req.params.cartId);
+// Helper: validate cart & verify ownership
+const getValidatedCartForUser = async (cartId, userId, next) => {
+  const cart = await cartModel.findById(cartId);
   if (!cart) {
-    return next(
-      new ApiError(`There is no cart for this id :${req.params.cartId}`, 404),
-    );
+    next(new ApiError(`There is no cart for this id: ${cartId}`, 404));
+    return null;
   }
 
-  // Verify cart belongs to logged-in user
-  if (cart.user.toString() !== req.user._id.toString()) {
-    return next(new ApiError("You are not allowed to access this cart", 403));
+  if (cart.user.toString() !== userId.toString()) {
+    next(new ApiError("You are not allowed to access this cart", 403));
+    return null;
   }
 
-  // Prevent creating order from an empty cart
   if (!cart.cartItems || cart.cartItems.length === 0) {
-    return next(new ApiError("There are no items in the cart", 400));
+    next(new ApiError("There are no items in the cart", 400));
+    return null;
   }
 
-  // 2) Get order price depend on cart price (check if coupon applied)
-  const orderPrice =
-    cart.totalCartPriceAfterDiscount ?? cart.totalCartPrice ?? 0;
-  const totalOrderPrice = orderPrice + taxPrice + shippingPrice;
+  return cart;
+};
+
+// Helper: decrement stock, increment sold & clear cart
+const finalizeOrderInventoryAndCart = async (order, cartItems, cartId) => {
+  if (!order || !cartItems || cartItems.length === 0) return;
+
+  const bulkOption = cartItems.map((item) => ({
+    updateOne: {
+      filter: { _id: item.product },
+      update: { $inc: { quantity: -item.quantity, sold: item.quantity } },
+    },
+  }));
+
+  await productModel.bulkWrite(bulkOption, {});
+  await cartModel.findByIdAndDelete(cartId);
+};
+
+exports.createOrder = asyncHandler(async (req, res, next) => {
+  const cart = await getValidatedCartForUser(
+    req.params.cartId,
+    req.user._id,
+    next,
+  );
+  if (!cart) return;
+
+  const city = req.body.shippingAddress?.city || "";
+  const { taxPrice, shippingPrice, totalOrderPrice } = await calcOrderPrices(
+    cart,
+    city,
+  );
 
   // 3) Create order with default paymentMethodType "cash"
   const order = await orderModel.create({
@@ -45,19 +69,8 @@ exports.createOrder = asyncHandler(async (req, res, next) => {
     shippingAddress: req.body.shippingAddress,
   });
 
-  // 4) After creating order, decrement product quantity & increment product sold
-  if (order && cart.cartItems.length > 0) {
-    const bulkOption = cart.cartItems.map((item) => ({
-      updateOne: {
-        filter: { _id: item.product },
-        update: { $inc: { quantity: -item.quantity, sold: item.quantity } },
-      },
-    }));
-    await productModel.bulkWrite(bulkOption, {});
-
-    // 5) Clear cart depend on cartId
-    await cartModel.findByIdAndDelete(req.params.cartId);
-  }
+  // 4 & 5) Update product stock/sold & clear cart
+  await finalizeOrderInventoryAndCart(order, cart.cartItems, req.params.cartId);
 
   res.status(201).json({ status: "Success", data: order });
 });
@@ -75,7 +88,7 @@ exports.updateOrderToPaid = asyncHandler(async (req, res, next) => {
   const order = await orderModel.findById(req.params.id);
   if (!order) {
     return next(
-      new ApiError(`There Is such a order with this id: ${req.params.id}`),
+      new ApiError(`There is no order with this id: ${req.params.id}`, 404),
     );
   }
 
@@ -90,7 +103,7 @@ exports.updateOrderToDelivered = asyncHandler(async (req, res, next) => {
   const order = await orderModel.findById(req.params.id);
   if (!order) {
     return next(
-      new ApiError(`There Is such a order with this id: ${req.params.id}`),
+      new ApiError(`There is no order with this id: ${req.params.id}`, 404),
     );
   }
 
@@ -102,59 +115,130 @@ exports.updateOrderToDelivered = asyncHandler(async (req, res, next) => {
 });
 
 exports.checkoutSession = asyncHandler(async (req, res, next) => {
-  // App settings
-  const taxPrice = 0;
-  const shippingPrice = 0;
+  const cart = await getValidatedCartForUser(
+    req.params.cartId,
+    req.user._id,
+    next,
+  );
+  if (!cart) return;
 
-  // 1) Get Cart depend on cartId
-  const cart = await cartModel.findById(req.params.cartId);
-  if (!cart) {
-    return next(
-      new ApiError(`There is no cart for this id :${req.params.cartId}`, 404),
-    );
+  const city = req.body.shippingAddress?.city || "";
+  const { itemsPrice, taxPrice, shippingPrice, totalOrderPrice } =
+    await calcOrderPrices(cart, city);
+
+  const line_items = [
+    {
+      price_data: {
+        currency: "egp",
+        unit_amount: Math.round(itemsPrice * 100),
+        product_data: {
+          name: `Order Items (${cart.cartItems.length} items)`,
+        },
+      },
+      quantity: 1,
+    },
+  ];
+
+  if (taxPrice > 0) {
+    line_items.push({
+      price_data: {
+        currency: "egp",
+        unit_amount: Math.round(taxPrice * 100),
+        product_data: { name: "VAT / Tax" },
+      },
+      quantity: 1,
+    });
   }
 
-  // Verify cart belongs to logged-in user
-  if (cart.user.toString() !== req.user._id.toString()) {
-    return next(new ApiError("You are not allowed to access this cart", 403));
+  if (shippingPrice > 0) {
+    line_items.push({
+      price_data: {
+        currency: "egp",
+        unit_amount: Math.round(shippingPrice * 100),
+        product_data: { name: `Shipping (${city || "Standard"})` },
+      },
+      quantity: 1,
+    });
   }
 
-  // Prevent creating order from an empty cart
-  if (!cart.cartItems || cart.cartItems.length === 0) {
-    return next(new ApiError("There are no items in the cart", 400));
-  }
+  const clientBaseUrl = `${req.protocol}://${req.get("host")}`;
 
-  // 2) Get order price depend on cart price (check if coupon applied)
-  const orderPrice =
-    cart.totalCartPriceAfterDiscount ?? cart.totalCartPrice ?? 0;
-  const totalOrderPrice = orderPrice + taxPrice + shippingPrice;
-
-  // 3) Get chekout Session
   const session = await stripe.checkout.sessions.create({
     allowed_payment_method_types: ["card"],
-    line_items: [
-      {
-        price_data: {
-          currency: "egp",
-          unit_amount: Math.round(totalOrderPrice * 100),
-          product_data: {
-            name: `Order By ${req.user.name}`,
-          },
-        },
-        quantity: 1,
-      },
-    ],
+    line_items,
     mode: "payment",
-    success_url: `${req.protocol}://${req.get("host")}/orders`,
-    cancel_url: `${req.protocol}://${req.get("host")}/cart`,
+    success_url: `${clientBaseUrl}/orders`,
+    cancel_url: `${clientBaseUrl}/cart`,
     customer_email: req.user.email,
     client_reference_id: req.params.cartId,
     metadata: {
       address: req.body.shippingAddress?.details || "",
       phone: req.body.shippingAddress?.phone || "",
-      city: req.body.shippingAddress?.city || "",
+      city,
+      taxPrice: String(taxPrice),
+      shippingPrice: String(shippingPrice),
     },
   });
 
-  res.status(200).json({ status: "Success", session });
+  res.status(200).json({
+    status: "Success",
+    breakdown: { itemsPrice, taxPrice, shippingPrice, totalOrderPrice },
+    session,
+  });
+});
+
+const createCardOrder = async (session) => {
+  // Prevent duplicate orders if Stripe retries the same event
+  const existingOrder = await orderModel.findOne({
+    stripeSessionId: session.id,
+  });
+  if (existingOrder) return;
+
+  const cartId = session.client_reference_id;
+  const { address, phone, city, taxPrice, shippingPrice } =
+    session.metadata || {};
+
+  const cart = await cartModel.findById(cartId);
+  const user = await userModel.findOne({ email: session.customer_email });
+  if (!cart || !user) return;
+
+  const order = await orderModel.create({
+    user: user._id,
+    cartItems: cart.cartItems,
+    shippingAddress: {
+      details: address || "",
+      phone: phone || "",
+      city: city || "",
+    },
+    taxPrice: Number(taxPrice || 0),
+    shippingPrice: Number(shippingPrice || 0),
+    totalOrderPrice: session.amount_total ? session.amount_total / 100 : 0,
+    isPaid: true,
+    paidAt: Date.now(),
+    paymentMethodType: "card",
+    stripeSessionId: session.id,
+  });
+
+  await finalizeOrderInventoryAndCart(order, cart.cartItems, cartId);
+};
+
+exports.webhookCheckout = asyncHandler(async (req, res, next) => {
+  const sig = req.headers["stripe-signature"];
+
+  let event;
+  try {
+    event = stripe.webhooks.constructEvent(
+      req.body,
+      sig,
+      process.env.STRIPE_WEBHOOK_SECRET,
+    );
+  } catch (err) {
+    return res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+
+  if (event.type === "checkout.session.completed") {
+    await createCardOrder(event.data.object);
+  }
+
+  res.status(200).json({ received: true });
 });
