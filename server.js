@@ -58,8 +58,10 @@ const { generateCsrfToken, doubleCsrfProtection } = doubleCsrf({
   getSecret: () => process.env.SECRET_KEY,
   getSessionIdentifier: (req) =>
     req.headers["authorization"] || req.ip || "anonymous-session",
-  cookieName: isProduction ? "__Host-psifi.x-csrf-token" : "x-csrf-token",
+  getCsrfTokenFromRequest: (req) => req.headers["x-csrf-token"],
+  cookieName: "x-csrf-token",
   cookieOptions: {
+    httpOnly: false,
     sameSite: isProduction ? "none" : "lax",
     path: "/",
     secure: isProduction,
