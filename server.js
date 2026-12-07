@@ -56,6 +56,8 @@ app.set("query parser", "extended");
 
 const { generateCsrfToken, doubleCsrfProtection } = doubleCsrf({
   getSecret: () => process.env.SECRET_KEY,
+  getSessionIdentifier: (req) =>
+    req.headers["authorization"] || req.ip || "anonymous-session",
   cookieName: isProduction ? "__Host-psifi.x-csrf-token" : "x-csrf-token",
   cookieOptions: {
     sameSite: isProduction ? "none" : "lax",
