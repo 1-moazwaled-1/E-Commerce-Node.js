@@ -174,7 +174,7 @@ exports.checkoutSession = asyncHandler(async (req, res, next) => {
     metadata: {
       address: req.body.shippingAddress?.details || "",
       phone: req.body.shippingAddress?.phone || "",
-      city,
+      city: req.body.shippingAddress?.city || "",
       taxPrice: String(taxPrice),
       shippingPrice: String(shippingPrice),
     },

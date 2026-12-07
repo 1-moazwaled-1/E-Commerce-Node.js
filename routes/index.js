@@ -12,7 +12,32 @@ const cartRoute = require("./cartRoute");
 const orderRoute = require("./orderRoute");
 const storeSettingRoute = require("./storeSettingRoute");
 
-const mountRoutes = (app) => {
+const mountRoutes = (app, limiters = {}) => {
+  const { apiLimiter, authLimiter, checkoutLimiter } = limiters;
+
+  if (apiLimiter) {
+    app.use("/api/v1", apiLimiter);
+  }
+
+  if (authLimiter) {
+    app.use("/api/v1/auth", authLimiter);
+  }
+
+  if (authLimiter) {
+    app.use("/api/v1/users/changeMyPassword", authLimiter);
+  }
+  if (authLimiter) {
+    app.use("/api/v1/users/deleteMe", authLimiter);
+  }
+
+  if (checkoutLimiter) {
+    app.use("/api/v1/orders/checkout-session", checkoutLimiter);
+  }
+
+  if (checkoutLimiter) {
+    app.use("/api/v1/orders/:cartId", checkoutLimiter);
+  }
+
   app.use("/api/v1/categories", categoryRoute);
   app.use("/api/v1/subcategories", subCategoryRoute);
   app.use("/api/v1/brands", brandRoute);
